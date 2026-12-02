@@ -57,6 +57,11 @@ function gh {
         if ($global:MaiDeploymentTestState.Mode -eq 'read-only-github') { return 'READ' }
         return 'ADMIN'
     }
+    if ($args[0] -eq 'api') {
+        if ($global:MaiDeploymentTestState.Mode -eq 'legacy-oidc') { return '{"use_default":true}' }
+        if ($global:MaiDeploymentTestState.Mode -eq 'custom-oidc') { return '{"use_default":false}' }
+        return '{"use_default":true,"use_immutable_subject":true,"sub_claim_prefix":"repo:test-owner@123/test-repo@456"}'
+    }
     if ($args[0] -eq 'variable' -and $args[1] -eq 'list') {
         return @('MAI_IMAGE_DEPLOYMENT', 'MAI_CODE_RESPONSES_URL', 'MAI_CODE_DEPLOYMENT')
     }
@@ -108,6 +113,24 @@ try {
     $client = @($calls | Where-Object { $_.Tool -eq 'gh' -and $_.Arguments[2] -eq 'AZURE_CLIENT_ID' })
     Assert-True ($client.Count -eq 1 -and $client[0].Arguments[-1] -eq 'test-deployer-client') 'Actions must receive the deployment identity, not the runtime identity.'
     Assert-True ($env:GH_TOKEN -eq 'original-test-token') 'GitHub token was not restored after success.'
+    $platform = @($calls | Where-Object { $_.Tool -eq 'az' -and $_.Arguments[2] -eq 'create' -and ($_.Arguments -like '*main.bicep') })
+    Assert-True ($platform.Count -eq 1 -and $platform[0].Arguments -contains 'githubSubject=repo:test-owner@123/test-repo@456:ref:refs/heads/main') 'Azure federation must match GitHub immutable subject IDs.'
+
+    $calls.Clear()
+    $global:MaiDeploymentTestState.Mode = 'legacy-oidc'
+    $null = & $bootstrap -SubscriptionId $subscription -ResourceGroup 'test-mai' -ConfigureGitHub -Confirm:$false
+    $platform = @($calls | Where-Object { $_.Tool -eq 'az' -and $_.Arguments[2] -eq 'create' -and ($_.Arguments -like '*main.bicep') })
+    Assert-True ($platform[0].Arguments -contains 'githubSubject=repo:jenschristianschroder/mai-demos:ref:refs/heads/main') 'Legacy GitHub repositories must retain the name-only subject format.'
+
+    $calls.Clear()
+    $global:MaiDeploymentTestState.Mode = 'custom-oidc'
+    $rejected = $false
+    try { & $bootstrap -SubscriptionId $subscription -ResourceGroup 'test-mai' -ConfigureGitHub -Confirm:$false } catch {
+        if ($_.Exception.Message -notlike '*explicit -GitHubSubject*') { throw }
+        $rejected = $true
+    }
+    Assert-True ($rejected -and @($calls | Where-Object Tool -eq 'az').Count -eq 0) 'Unknown custom claims must fail before Azure changes.'
+    $global:MaiDeploymentTestState.Mode = 'success'
 
     $calls.Clear()
     $rejected = $false

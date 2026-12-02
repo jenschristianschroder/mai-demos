@@ -11,6 +11,9 @@ param appName string = 'mai-demos'
 @description('GitHub owner/repository permitted to deploy from its main branch.')
 param githubRepository string = 'jenschristianschroder/mai-demos'
 
+@description('Exact main-branch OIDC subject. Bootstrap discovers immutable-ID prefixes from GitHub; manual deployments must supply the actual subject.')
+param githubSubject string = 'repo:${githubRepository}:ref:refs/heads/main'
+
 var tags = {
   application: appName
   managedBy: 'Bicep'
@@ -78,7 +81,7 @@ resource federation 'Microsoft.ManagedIdentity/userAssignedIdentities/federatedI
   name: 'github-main'
   properties: {
     issuer: 'https://token.actions.githubusercontent.com'
-    subject: 'repo:${githubRepository}:ref:refs/heads/main'
+    subject: githubSubject
     audiences: [
       'api://AzureADTokenExchange'
     ]

@@ -11,6 +11,7 @@ param(
     [string]$AppName = 'mai-demos',
     [ValidatePattern('^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$')]
     [string]$GitHubRepository = 'jenschristianschroder/mai-demos',
+    [string]$GitHubSubject,
     [string]$FoundryResourceId,
     [string]$SpeechResourceId,
     [switch]$CreateDedicatedFoundry,
@@ -82,6 +83,23 @@ try {
         }
         # Stop any previously enabled automatic deployment before changing its settings.
         Invoke-GitHub -Arguments @('variable', 'set', 'AZURE_DEPLOY_ENABLED', '--repo', $GitHubRepository, '--body', 'false')
+        if (-not $GitHubSubject) {
+            $oidc = (Invoke-GitHub -Arguments @('api', "repos/$GitHubRepository/actions/oidc/customization/sub")) | ConvertFrom-Json
+            if ($oidc.use_default -ne $true) {
+                throw 'Custom GitHub OIDC claims require an explicit -GitHubSubject. No Azure changes were made.'
+            }
+            $prefix = $oidc.sub_claim_prefix
+            if (-not $prefix) {
+                if ($oidc.use_immutable_subject -eq $true) {
+                    throw 'GitHub did not return its immutable OIDC subject prefix. Supply -GitHubSubject explicitly.'
+                }
+                $prefix = "repo:$GitHubRepository"
+            }
+            $GitHubSubject = "${prefix}:ref:refs/heads/main"
+        }
+    }
+    if (-not $GitHubSubject) {
+        throw 'Supply -GitHubSubject, or use -ConfigureGitHub to discover the repository OIDC subject. No Azure changes were made.'
     }
 
     $foundry = $null
@@ -103,7 +121,7 @@ try {
     $arguments = @(
         'deployment', 'group', 'validate', '--subscription', $subscription,
         '--resource-group', $ResourceGroup, '--template-file', (Join-Path $root 'infra/main.bicep'),
-        '--parameters', "location=$Location", "appName=$AppName", "githubRepository=$GitHubRepository"
+        '--parameters', "location=$Location", "appName=$AppName", "githubRepository=$GitHubRepository", "githubSubject=$GitHubSubject"
     )
     $null = Invoke-Azure -Arguments $arguments
     $arguments[2] = 'create'
