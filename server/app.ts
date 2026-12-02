@@ -107,7 +107,15 @@ export function createApp(config: Config, providers: Providers = createProviders
 
   app.use('/api', (_req, _res, next) => next(new AppError(404, 'NOT_FOUND', 'API route not found.')));
   const dist = fileURLToPath(new URL('../dist', import.meta.url));
-  app.use(express.static(dist, { index: false, maxAge: 0 }));
+  app.use(express.static(dist, {
+    index: false,
+    maxAge: 0,
+    setHeaders: (res, filePath) => {
+      if (filePath === path.join(dist, 'samples', 'harbour.svg')) {
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+      }
+    },
+  }));
   app.get('/{*path}', (_req, res) => res.sendFile(path.join(dist, 'index.html')));
 
   const errorHandler: ErrorRequestHandler = (error: unknown, _req, res, _next) => {

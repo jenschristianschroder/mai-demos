@@ -126,6 +126,14 @@ Health routes: `/health/startup`, `/health/live`, `/health/ready`. They report p
 
 ## Azure hosting and GitHub deployment
 
+### Live kiosk deployment
+
+- Application: https://mai-demos.politeisland-f7175ace.northeurope.azurecontainerapps.io/
+- Kiosk launch: https://ca-launcher.politestone-0c2e3681.northeurope.azurecontainerapps.io/demo/iframe?demoId=b2eb1de1-d5de-4956-9fb6-491b3ee71593
+- Registered as **Microsoft AI Models** under Vision, Speech, Language and Decision in the blob-backed kiosk registry. Existing entries were preserved.
+- Verified December 2, 2026: real image generation/editing, constrained visit planning, and English/Danish voice synthesis and transcription through the deployed backend. Browser checks verified iframe loading, microphone policy delegation, Reset/Home clearing and the inactivity warning/reset. Physical microphone capture still requires visitor consent and a device check at the kiosk.
+- Hosting is North Europe; the dedicated Foundry account is West Europe. Runtime authentication uses managed identity, and deployments use main-branch GitHub OIDC. **Fix the Bug remains disabled** until an isolated cloud execution worker is available.
+
 This follows the other Hub demos: **Bicep, ACR Basic, Azure Container Apps, Log Analytics, user-assigned managed identity and GitHub OIDC**, defaulting to **North Europe**. There is intentionally one public Container App, rather than a separate SPA/API pair: this application already serves both from Express on port 3001, keeping the browser and API on the same origin.
 
 The app runs with 0.25 vCPU / 0.5 GiB and 1-2 replicas, HTTPS-only ingress and all three health probes. The minimum of one replica matches the kiosk demos' warm-start behavior. **ACR Basic, warm Container Apps capacity, Log Analytics and model usage are billable.** Check the target subscription's pricing and quotas before provisioning. Foundry provisioning is an explicit operator option; no database or code worker is created.
@@ -181,7 +189,7 @@ Preview the complete bootstrap action first:
 
 Sign in to the intended Azure tenant first. Ensure the subscription has the Microsoft.App, Microsoft.ContainerRegistry, Microsoft.OperationalInsights, Microsoft.ManagedIdentity and Microsoft.CognitiveServices providers registered and sufficient Container Apps consumption quota in the selected region.
 
-**Dedicated AI infrastructure provisioned:** on December 2, 2026, `hub-demo-mai-foundry` in `rg-hub-demo-mai-demos` (West Europe) and both model deployments were verified in ARM as `Succeeded`. Key authentication is disabled. `MAI-Image-2.7` version `2026-11-02` has GlobalStandard capacity 1; `MAI-Thinking-1` version `2026-06-01` has GlobalStandard capacity 10. These are service allocation units, not a claim about tokens per minute. Image quota became available after the operator removed the old deployment; this setup did not modify `rg-mai`. App hosting, runtime role assignments and live inference have not yet been verified.
+**Dedicated AI infrastructure provisioned:** on December 2, 2026, `hub-demo-mai-foundry` in `rg-hub-demo-mai-demos` (West Europe) and both model deployments were verified in ARM as `Succeeded`. Key authentication is disabled. `MAI-Image-2.7` version `2026-11-02` has GlobalStandard capacity 1; `MAI-Thinking-1` version `2026-06-01` has GlobalStandard capacity 10. These are service allocation units, not a claim about tokens per minute. Image quota became available after the operator removed the old deployment; this setup did not modify `rg-mai`. App hosting, scoped runtime roles and live inference are now verified as described above.
 
 Another account does not add subscription/region quota. The script rechecks model availability and quota on each run and does not take capacity from another account or downgrade to another image model.
 
@@ -255,6 +263,7 @@ Allow time for a new identity's federated credential and role assignments to pro
 - The final check verifies HTTPS health, direct-link hosting and capability output, then publishes the URL and image digest in the Actions summary. It **does not claim to verify live model access**.
 - After deployment, run each configured experience from the kiosk origin to verify model access, regional availability and microphone delegation. Model readiness is deliberately distinct from process readiness.
 - Preserve `KIOSK_ORIGIN` and delegate `microphone` on the launcher iframe. No launcher registration or other demo repositories are changed by these workflows.
+- The original `/samples/harbour.svg` illustration explicitly allows cross-origin loading so the launcher can use it as its registry thumbnail. Other assets and API responses retain the same-origin resource policy.
 - To roll back, revert the application commit on `main` and let CI redeploy it, or use a previously verified image digest with the app deployment script. Review changes in ARM deployment operations; no automatic deletion/cleanup of Azure infrastructure is performed.
 
 These scripts and templates do not create resources until explicitly executed. Build/CI success is not evidence of Azure provisioning or live model access. Do not copy the developer machine's unrelated default subscription into production secrets.

@@ -58,5 +58,11 @@ jobs:
           done
           curl --fail --silent http://127.0.0.1:3001/health/ready
           curl --fail --silent http://127.0.0.1:3001/demo/creative >/dev/null
+          curl --fail --silent --dump-header /tmp/mai-thumbnail-headers \
+            --output /tmp/mai-thumbnail.svg http://127.0.0.1:3001/samples/harbour.svg
+          grep --quiet '<svg' /tmp/mai-thumbnail.svg
+          grep --ignore-case --quiet '^Cross-Origin-Resource-Policy: cross-origin' /tmp/mai-thumbnail-headers
+          curl --fail --silent --head http://127.0.0.1:3001/health/ready \
+            | grep --ignore-case --quiet '^Cross-Origin-Resource-Policy: same-origin'
           curl --fail --silent http://127.0.0.1:3001/api/capabilities \
             | jq --exit-status '.demos | all(.configured == false)'
