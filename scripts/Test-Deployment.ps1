@@ -19,7 +19,7 @@ if ($LASTEXITCODE -ne 0) {
 
 $files = @()
 try {
-    foreach ($template in @('main', 'app', 'model-access')) {
+    foreach ($template in @('main', 'app', 'model-access', 'foundry')) {
         $file = Join-Path ([IO.Path]::GetTempPath()) "mai-demos-$template-$([guid]::NewGuid().ToString('N')).json"
         $files += $file
         & az bicep build --file (Join-Path $root "infra/$template.bicep") --outfile $file

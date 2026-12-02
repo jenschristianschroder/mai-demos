@@ -13,6 +13,15 @@ param(
     [string]$GitHubRepository = 'jenschristianschroder/mai-demos',
     [string]$FoundryResourceId,
     [string]$SpeechResourceId,
+    [switch]$CreateDedicatedFoundry,
+    [ValidatePattern('^[a-z][a-z0-9-]{1,61}[a-z0-9]$')]
+    [string]$FoundryName = 'hub-demo-mai-foundry',
+    [ValidatePattern('^[a-z]+$')]
+    [string]$FoundryLocation = 'westeurope',
+    [ValidateRange(0, 1500)]
+    [int]$ImageCapacity = 1,
+    [ValidateRange(0, 1000000)]
+    [int]$ThinkingCapacity = 10,
     [switch]$ConfigureGitHub,
     [string]$GitHubUser
 )
@@ -20,6 +29,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $subscription = $SubscriptionId.ToString()
+if ($CreateDedicatedFoundry -and ($FoundryResourceId -or $SpeechResourceId)) {
+    throw 'Choose the dedicated Foundry switch or existing resource IDs, not both.'
+}
 $roleScopes = @()
 foreach ($item in @(
     @{ Id = $FoundryResourceId; Role = 'a97b65f3-24c7-4388-baec-2e87135dc908'; Name = 'foundry' },
@@ -37,7 +49,7 @@ foreach ($item in @(
 
 if (-not $PSCmdlet.ShouldProcess(
     "$subscription / $ResourceGroup ($Location)",
-    'Create billable ACR, Container Apps environment and Log Analytics; create scoped identities/RBAC and optional model access; optionally configure GitHub with deployment disabled'
+    "Create billable ACR, Container Apps environment and Log Analytics; create scoped identities/RBAC and optional model access; dedicated Foundry=$CreateDedicatedFoundry ($FoundryLocation, image capacity=$ImageCapacity, thinking capacity=$ThinkingCapacity); optionally configure GitHub with deployment disabled"
 )) { return }
 
 function Invoke-Azure {
@@ -72,6 +84,18 @@ try {
         Invoke-GitHub -Arguments @('variable', 'set', 'AZURE_DEPLOY_ENABLED', '--repo', $GitHubRepository, '--body', 'false')
     }
 
+    $foundry = $null
+    if ($CreateDedicatedFoundry) {
+        $foundry = & (Join-Path $PSScriptRoot 'Initialize-Foundry.ps1') -SubscriptionId $SubscriptionId `
+            -ResourceGroup $ResourceGroup -AccountName $FoundryName -Location $FoundryLocation `
+            -ResourceGroupLocation $Location -ImageCapacity $ImageCapacity -ThinkingCapacity $ThinkingCapacity -Confirm:$false
+        foreach ($grant in @(
+            @{ Role = 'a97b65f3-24c7-4388-baec-2e87135dc908'; Name = 'foundry' },
+            @{ Role = 'f2dc8367-1007-4938-bd23-fe263f013447'; Name = 'speech' }
+        )) {
+            $roleScopes += @{ Subscription = $subscription; Group = $ResourceGroup; Account = $FoundryName; Role = $grant.Role; Name = $grant.Name }
+        }
+    }
     $exists = Invoke-Azure -Arguments @('group', 'exists', '--subscription', $subscription, '--name', $ResourceGroup)
     if (-not $exists) {
         $null = Invoke-Azure -Arguments @('group', 'create', '--subscription', $subscription, '--name', $ResourceGroup, '--location', $Location)
@@ -116,8 +140,27 @@ try {
             AZURE_CONTAINER_REGISTRY = $outputs.acrName.value
             AZURE_APP_NAME = $AppName
         }
+        if ($foundry) {
+            $variables.FOUNDRY_ENDPOINT = $foundry.FoundryEndpoint
+            $variables.MAI_IMAGE_DEPLOYMENT = $foundry.ImageDeployment
+            $variables.MAI_THINKING_DEPLOYMENT = $foundry.ThinkingDeployment
+            $variables.SPEECH_ENDPOINT = $foundry.SpeechEndpoint
+            # Never keep a stale code endpoint pointing at a previously shared account.
+            $variables.MAI_CODE_RESPONSES_URL = ''
+            $variables.MAI_CODE_DEPLOYMENT = ''
+        }
+        $existingVariables = @()
+        if ($foundry) {
+            $existingVariables = @(Invoke-GitHub -Arguments @('variable', 'list', '--repo', $GitHubRepository, '--json', 'name', '--jq', '.[].name'))
+        }
         foreach ($entry in $variables.GetEnumerator()) {
-            Invoke-GitHub -Arguments @('variable', 'set', $entry.Key, '--repo', $GitHubRepository, '--body', [string]$entry.Value)
+            if ([string]::IsNullOrEmpty($entry.Value)) {
+                if ($entry.Key -in $existingVariables) {
+                    Invoke-GitHub -Arguments @('variable', 'delete', $entry.Key, '--repo', $GitHubRepository)
+                }
+            } else {
+                Invoke-GitHub -Arguments @('variable', 'set', $entry.Key, '--repo', $GitHubRepository, '--body', [string]$entry.Value)
+            }
         }
     }
 
@@ -129,6 +172,7 @@ try {
         DeployerClientId = $outputs.deployerClientId.value
         TenantId = $outputs.tenantId.value
         RuntimePrincipalId = $outputs.runtimePrincipalId.value
+        DedicatedFoundry = $foundry
         AutomaticDeployment = if ($ConfigureGitHub) { 'Disabled; review configuration before enabling.' } else { 'GitHub settings were not changed.' }
     }
 } finally {

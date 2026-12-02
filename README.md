@@ -128,14 +128,15 @@ Health routes: `/health/startup`, `/health/live`, `/health/ready`. They report p
 
 This follows the other Hub demos: **Bicep, ACR Basic, Azure Container Apps, Log Analytics, user-assigned managed identity and GitHub OIDC**, defaulting to **North Europe**. There is intentionally one public Container App, rather than a separate SPA/API pair: this application already serves both from Express on port 3001, keeping the browser and API on the same origin.
 
-The app runs with 0.25 vCPU / 0.5 GiB and 1-2 replicas, HTTPS-only ingress and all three health probes. The minimum of one replica matches the kiosk demos' warm-start behavior. **ACR Basic, warm Container Apps capacity and Log Analytics are billable; model requests are billed on the existing AI resources.** Check the target subscription's pricing and quotas before provisioning. No Foundry resources, Speech resources, models, model deployments, database or code worker are created.
+The app runs with 0.25 vCPU / 0.5 GiB and 1-2 replicas, HTTPS-only ingress and all three health probes. The minimum of one replica matches the kiosk demos' warm-start behavior. **ACR Basic, warm Container Apps capacity, Log Analytics and model usage are billable.** Check the target subscription's pricing and quotas before provisioning. Foundry provisioning is an explicit operator option; no database or code worker is created.
 
 ### Deployment boundaries
 
 - `infra/main.bicep`: one-time platform bootstrap: registry, environment/logs, runtime identity, separate deployment identity, main-branch GitHub federation, and scoped roles.
 - `infra/app.bicep`: normal application deployment, using an image that already exists in ACR and selecting it by immutable digest.
 - `infra/model-access.bicep`: optional runtime access grants on existing AI accounts, including accounts in another resource group/subscription.
-- The runtime identity has `AcrPull` and only the explicitly granted account access. The deployment identity has Contributor on the **new app resource group** and AcrPush on its registry. It is not Owner, cannot assign roles and gets no role on the model accounts.
+- `infra/foundry.bicep`: dedicated, keyless AIServices S0 account with independently configurable MAI-Image-2.7 and MAI-Thinking-1 deployments. Its custom subdomain also supplies the Speech endpoint; Speech models are not ordinary Foundry model deployments.
+- The runtime identity has `AcrPull` and only the explicitly granted account access. The deployment identity has Contributor on the **new app resource group** and AcrPush on its registry. It is not Owner, cannot assign roles and receives no inference/Speech role. A dedicated Foundry account in that group inherits its management-plane Contributor access; external accounts do not.
 - Platform/IAM changes are a separate operator action, not silently performed on every push. Deployments use incremental mode and do not delete resources omitted from a template.
 - No placeholder images, ignored provisioning failures, registry admin passwords, service-principal client secrets, API keys or subscription-wide role grants.
 - OIDC trusts only `repo:<owner>/<repo>:ref:refs/heads/main`. Protect `main` and restrict repository administration before enabling deployment. The workflow also rejects non-main dispatches.
@@ -159,15 +160,18 @@ Use the **actual kiosk subscription**, not whichever subscription Azure CLI curr
 az account list --query "[].{Name:name,Id:id,Tenant:tenantId}" --output table
 ```
 
-The following examples use placeholders that must be replaced. The bootstrap operator needs resource creation permissions plus permission to assign roles in the new resource group (for example Owner, or Contributor plus Role Based Access Control Administrator). Optional AI account grants additionally require role-assignment permission on those existing accounts. Cross-tenant identities are not configured by these templates.
+The target is **HUB-Copenhagen**, subscription `b08ff0bb-b534-43f8-a26c-5e9f2940968f`, tenant `16b3c013-d300-468d-ac64-7eda0820b6d3`. Use the dedicated group **`rg-hub-demo-mai-demos`**, with North Europe hosting and a separate West Europe Foundry account **`hub-demo-mai-foundry`**. Do not reuse or alter the unreliable account in `rg-mai`.
+
+The bootstrap operator needs resource creation permissions plus permission to assign roles in the new resource group (for example Owner, or Contributor plus Role Based Access Control Administrator). Optional AI account grants additionally require role-assignment permission on those existing accounts. Cross-tenant identities are not configured by these templates.
 
 Preview the complete bootstrap action first:
 
 ```powershell
 .\scripts\Initialize-Azure.ps1 `
-  -SubscriptionId "<kiosk-subscription-id>" `
-  -ResourceGroup "rg-mai-demos" `
+  -SubscriptionId "b08ff0bb-b534-43f8-a26c-5e9f2940968f" `
+  -ResourceGroup "rg-hub-demo-mai-demos" `
   -Location "northeurope" `
+  -CreateDedicatedFoundry -ImageCapacity 1 `
   -WhatIf
 ```
 
@@ -175,22 +179,41 @@ Preview the complete bootstrap action first:
 
 ### 3. Bootstrap the platform and configure GitHub
 
-Sign in to the intended Azure tenant first. Ensure the subscription has the Microsoft.App, Microsoft.ContainerRegistry, Microsoft.OperationalInsights and Microsoft.ManagedIdentity providers registered and sufficient Container Apps consumption quota in the selected region.
+Sign in to the intended Azure tenant first. Ensure the subscription has the Microsoft.App, Microsoft.ContainerRegistry, Microsoft.OperationalInsights, Microsoft.ManagedIdentity and Microsoft.CognitiveServices providers registered and sufficient Container Apps consumption quota in the selected region.
+
+**Dedicated AI infrastructure provisioned:** on December 2, 2026, `hub-demo-mai-foundry` in `rg-hub-demo-mai-demos` (West Europe) and both model deployments were verified in ARM as `Succeeded`. Key authentication is disabled. `MAI-Image-2.7` version `2026-11-02` has GlobalStandard capacity 1; `MAI-Thinking-1` version `2026-06-01` has GlobalStandard capacity 10. These are service allocation units, not a claim about tokens per minute. Image quota became available after the operator removed the old deployment; this setup did not modify `rg-mai`. App hosting, runtime role assignments and live inference have not yet been verified.
+
+Another account does not add subscription/region quota. The script rechecks model availability and quota on each run and does not take capacity from another account or downgrade to another image model.
+
+To reproduce **only the dedicated AI account and image/Thinking deployments**, without hosting, GitHub configuration or role changes:
 
 ```powershell
-az login --tenant "<kiosk-tenant-id>"
+.\scripts\Initialize-Foundry.ps1 `
+  -SubscriptionId "b08ff0bb-b534-43f8-a26c-5e9f2940968f" `
+  -ImageCapacity 1
+```
+
+The script checks model versions/SKUs and available quota before creating the resource group, then validates and deploys the Bicep template. It rejects adopting an account outside the demo's tagged group/region. `-WhatIf` makes no calls. Image capacity defaults to one unit and fails explicitly if unavailable; `-ImageCapacity 0` explicitly omits image creation. Key authentication is disabled; the printed endpoints do not establish live model readiness.
+
+For the complete platform plus dedicated account and runtime grants:
+
+```powershell
+az login --tenant "16b3c013-d300-468d-ac64-7eda0820b6d3"
 
 .\scripts\Initialize-Azure.ps1 `
-  -SubscriptionId "<kiosk-subscription-id>" `
-  -ResourceGroup "rg-mai-demos" `
+  -SubscriptionId "b08ff0bb-b534-43f8-a26c-5e9f2940968f" `
+  -ResourceGroup "rg-hub-demo-mai-demos" `
   -Location "northeurope" `
-  -FoundryResourceId "/subscriptions/<ai-subscription-id>/resourceGroups/<ai-rg>/providers/Microsoft.CognitiveServices/accounts/<foundry-account>" `
-  -SpeechResourceId "/subscriptions/<ai-subscription-id>/resourceGroups/<ai-rg>/providers/Microsoft.CognitiveServices/accounts/<speech-account>" `
+  -CreateDedicatedFoundry -ImageCapacity 1 `
   -ConfigureGitHub `
   -GitHubUser "jenschristianschroder"
 ```
 
-Both AI resource IDs are optional; omit them to provision hosting first. They only grant the runtime identity access and do not create or redeploy models. Granting access does not configure endpoints or deployment names. The same account can be used for both services if it supports the required APIs. The identities must belong to the same Entra tenant; grants can target another subscription in that tenant.
+Dedicated mode grants the runtime identity Cognitive Services User and Cognitive Services Speech User on the new account. With `-ConfigureGitHub`, it also sets both service endpoints and the configured deployment names, removes stale disabled model/code settings, and keeps automatic deployment disabled. It never uses `rg-mai`.
+
+For other installations, omit `-CreateDedicatedFoundry` to provision hosting alone, or supply optional `-FoundryResourceId` and `-SpeechResourceId` to grant access to existing accounts. Existing-account mode does not configure endpoints or create/redeploy models. It cannot be combined with dedicated mode. The identities must belong to the same Entra tenant; existing-account grants can target another subscription in that tenant.
+
+Repeated runs with the same names count this account's own current allocation as reusable quota. Include `-ConfigureGitHub` in the full bootstrap to update its model variables. Setting a capacity to zero omits creation/configuration; **incremental deployments do not delete or deallocate an existing model**. Inspect and explicitly approve any removal separately. GlobalStandard may process requests outside the account's region; an EU account location is not an EU-only processing guarantee.
 
 `-ConfigureGitHub` uses `gh` to set the same four Actions **secret names** used in the other repos: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP`. These contain identifiers, not a client password. It also sets `AZURE_LOCATION`, `AZURE_CONTAINER_REGISTRY`, `AZURE_APP_NAME` and **`AZURE_DEPLOY_ENABLED=false`** as repository variables. The deployment identity's client ID is different from the runtime identity's client ID, which Bicep injects into the app.
 
@@ -204,10 +227,10 @@ Set these **repository variables** in GitHub Settings > Secrets and variables > 
 
 | Variable | Value |
 |---|---|
-| `FOUNDRY_ENDPOINT` | Existing resource root from its consume instructions |
-| `MAI_IMAGE_DEPLOYMENT` | Actual MAI-Image-2.7 deployment name |
-| `MAI_THINKING_DEPLOYMENT` | Actual MAI-Thinking-1 deployment name |
-| `SPEECH_ENDPOINT` | Speech custom-subdomain root |
+| `FOUNDRY_ENDPOINT` | `https://hub-demo-mai-foundry.services.ai.azure.com` |
+| `MAI_IMAGE_DEPLOYMENT` | `MAI-Image-2.7` |
+| `MAI_THINKING_DEPLOYMENT` | `MAI-Thinking-1` |
+| `SPEECH_ENDPOINT` | `https://hub-demo-mai-foundry.cognitiveservices.azure.com` |
 | `MAI_VOICE_MODEL` | Optional; defaults to `MAI-Voice-2.1` |
 | `KIOSK_ORIGIN` | Exact HTTPS launcher origin, without a trailing slash |
 | `IDLE_TIMEOUT_SECONDS` | Optional; defaults to `120` |
@@ -234,4 +257,4 @@ Allow time for a new identity's federated credential and role assignments to pro
 - Preserve `KIOSK_ORIGIN` and delegate `microphone` on the launcher iframe. No launcher registration or other demo repositories are changed by these workflows.
 - To roll back, revert the application commit on `main` and let CI redeploy it, or use a previously verified image digest with the app deployment script. Review changes in ARM deployment operations; no automatic deletion/cleanup of Azure infrastructure is performed.
 
-At initial implementation, no Azure resources or deployment credentials were created: the actual kiosk subscription and AI account details still need confirmation. Do not copy the developer machine's unrelated default subscription into production secrets.
+These scripts and templates do not create resources until explicitly executed. Build/CI success is not evidence of Azure provisioning or live model access. Do not copy the developer machine's unrelated default subscription into production secrets.

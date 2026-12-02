@@ -10,11 +10,34 @@ function az {
     $global:MaiDeploymentTestState.Calls.Add(@{ Tool = 'az'; Arguments = @($args) })
     if ($global:MaiDeploymentTestState.Mode -eq 'no-calls') { throw 'Unexpected Azure call.' }
     $global:LASTEXITCODE = 0
+    if ($args[0] -eq 'cognitiveservices') {
+        if ($args[1] -eq 'account' -and $args[2] -eq 'list') {
+            if ($global:MaiDeploymentTestState.Mode -eq 'foreign-foundry') {
+                return '[{"name":"hub-demo-mai-foundry","resourceGroup":"rg-mai","location":"westeurope","kind":"AIServices","tags":{"application":"mai-demos"}}]'
+            }
+            if ($global:MaiDeploymentTestState.Mode -eq 'existing-foundry') {
+                return '[{"name":"hub-demo-mai-foundry","resourceGroup":"test-mai","location":"westeurope","kind":"AIServices","tags":{"application":"mai-demos"}}]'
+            }
+            return '[]'
+        }
+        if ($args[1] -eq 'account' -and $args[2] -eq 'deployment') {
+            return '[{"name":"MAI-Image-2.7","sku":{"name":"GlobalStandard","capacity":1},"properties":{"model":{"name":"MAI-Image-2.7"}}}]'
+        }
+        if ($args[1] -eq 'model') {
+            return '[{"model":{"name":"MAI-Image-2.7","version":"2026-11-02","format":"Microsoft","skus":[{"name":"GlobalStandard"}]}},{"model":{"name":"MAI-Thinking-1","version":"2026-06-01","format":"Microsoft","skus":[{"name":"GlobalStandard"}]}}]'
+        }
+        if ($args[1] -eq 'usage') {
+            return '[{"name":{"value":"AIServices.GlobalStandard.MAI-Image-2.7"},"currentValue":12,"limit":12},{"name":{"value":"AIServices.GlobalStandard.MAI-Thinking-1"},"currentValue":250,"limit":500}]'
+        }
+    }
     if ($args[0] -eq 'group' -and $args[1] -eq 'exists') { return 'true' }
     if ($args[2] -eq 'validate') { return '{}' }
     if ($args[2] -eq 'create') {
         $template = $args[[Array]::IndexOf($args, '--template-file') + 1]
         if ($template -like '*model-access.bicep') { return '{}' }
+        if ($template -like '*foundry.bicep') {
+            return '{"properties":{"outputs":{"resourceId":{"value":"/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/test-mai/providers/Microsoft.CognitiveServices/accounts/hub-demo-mai-foundry"},"foundryEndpoint":{"value":"https://hub-demo-mai-foundry.services.ai.azure.com"},"speechEndpoint":{"value":"https://hub-demo-mai-foundry.cognitiveservices.azure.com"},"imageDeployment":{"value":""},"thinkingDeployment":{"value":"MAI-Thinking-1"}}}}'
+        }
         if ($template -like '*app.bicep') {
             $global:MaiDeploymentTestState.File = $args[[Array]::IndexOf($args, '--parameters') + 1].Substring(1)
             $global:MaiDeploymentTestState.Parameters = Get-Content -Raw -LiteralPath $global:MaiDeploymentTestState.File | ConvertFrom-Json
@@ -34,6 +57,9 @@ function gh {
         if ($global:MaiDeploymentTestState.Mode -eq 'read-only-github') { return 'READ' }
         return 'ADMIN'
     }
+    if ($args[0] -eq 'variable' -and $args[1] -eq 'list') {
+        return @('MAI_IMAGE_DEPLOYMENT', 'MAI_CODE_RESPONSES_URL', 'MAI_CODE_DEPLOYMENT')
+    }
     if ($args[0] -in @('secret', 'variable')) { return }
     throw 'Unexpected GitHub command in fixture.'
 }
@@ -48,6 +74,7 @@ $names = @(
 $original = @{}
 foreach ($name in $names) { $original[$name] = [Environment]::GetEnvironmentVariable($name) }
 $bootstrap = Join-Path $PSScriptRoot 'Initialize-Azure.ps1'
+$foundryBootstrap = Join-Path $PSScriptRoot 'Initialize-Foundry.ps1'
 $deploy = Join-Path $PSScriptRoot 'Deploy-App.ps1'
 $subscription = '00000000-0000-0000-0000-000000000001'
 
@@ -55,6 +82,7 @@ try {
     foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $null, 'Process') }
     $env:GH_TOKEN = 'original-test-token'
     & $bootstrap -SubscriptionId $subscription -ResourceGroup 'test-mai' -ConfigureGitHub -WhatIf
+    & $foundryBootstrap -SubscriptionId $subscription -WhatIf
     Assert-True ($calls.Count -eq 0) 'WhatIf must not call Azure or GitHub.'
 
     $global:MaiDeploymentTestState.Mode = 'read-only-github'
@@ -82,6 +110,44 @@ try {
     Assert-True ($env:GH_TOKEN -eq 'original-test-token') 'GitHub token was not restored after success.'
 
     $calls.Clear()
+    $rejected = $false
+    try { & $foundryBootstrap -SubscriptionId $subscription -ResourceGroup 'test-mai' -Confirm:$false } catch {
+        if ($_.Exception.Message -notlike '*Insufficient MAI-Image-2.7 quota*') { throw }
+        $rejected = $true
+    }
+    Assert-True $rejected 'Fully allocated image quota must block provisioning without silently downgrading the model.'
+    Assert-True (@($calls | Where-Object { $_.Arguments[0] -ne 'cognitiveservices' }).Count -eq 0) 'Quota failure must happen before any resource group or deployment mutations.'
+
+    $calls.Clear()
+    $global:MaiDeploymentTestState.Mode = 'foreign-foundry'
+    $rejected = $false
+    try { & $foundryBootstrap -SubscriptionId $subscription -ResourceGroup 'test-mai' -ImageCapacity 0 -Confirm:$false } catch {
+        if ($_.Exception.Message -notlike '*not managed by this demo*') { throw }
+        $rejected = $true
+    }
+    Assert-True ($rejected -and $calls.Count -eq 1) 'An account in another resource group must never be adopted or modified.'
+    $global:MaiDeploymentTestState.Mode = 'success'
+
+    $calls.Clear()
+    $null = & $bootstrap -SubscriptionId $subscription -ResourceGroup 'test-mai' -CreateDedicatedFoundry -ImageCapacity 0 `
+        -ConfigureGitHub -GitHubUser 'test-user' -Confirm:$false
+    $access = @($calls | Where-Object { $_.Tool -eq 'az' -and ($_.Arguments -like '*model-access.bicep') })
+    Assert-True ($access.Count -eq 2) 'The dedicated runtime needs both inference and Speech roles.'
+    foreach ($grant in $access) {
+        Assert-True ($grant.Arguments -contains 'test-mai' -and $grant.Arguments -contains 'accountName=hub-demo-mai-foundry') 'Dedicated grants must target only the new account/group.'
+    }
+    $endpoint = @($calls | Where-Object { $_.Tool -eq 'gh' -and $_.Arguments[2] -eq 'FOUNDRY_ENDPOINT' })
+    Assert-True ($endpoint.Count -eq 1 -and $endpoint[0].Arguments[-1] -eq 'https://hub-demo-mai-foundry.services.ai.azure.com') 'GitHub must use the dedicated endpoint.'
+    $removed = @($calls | Where-Object { $_.Tool -eq 'gh' -and $_.Arguments[1] -eq 'delete' } | ForEach-Object { $_.Arguments[2] })
+    Assert-True ($removed.Count -eq 3 -and 'MAI_IMAGE_DEPLOYMENT' -in $removed -and 'MAI_CODE_RESPONSES_URL' -in $removed) 'Unavailable models must not retain stale shared configuration or prompt for empty values.'
+
+    $calls.Clear()
+    $global:MaiDeploymentTestState.Mode = 'existing-foundry'
+    $null = & $foundryBootstrap -SubscriptionId $subscription -ResourceGroup 'test-mai' -Confirm:$false
+    Assert-True (@($calls | Where-Object { $_.Arguments[0] -eq 'deployment' -and $_.Arguments[2] -eq 'create' }).Count -eq 1) 'Repeat deployment must count its own existing allocation as reusable quota.'
+    $global:MaiDeploymentTestState.Mode = 'success'
+
+    $calls.Clear()
     $env:AZURE_SUBSCRIPTION_ID = $subscription
     $env:AZURE_RESOURCE_GROUP = 'test-mai'
     $env:AZURE_LOCATION = 'northeurope'
@@ -101,7 +167,7 @@ try {
         $rejected = $true
     }
     Assert-True ($rejected -and $calls.Count -eq 0) 'Invalid image digests must fail before Azure is called.'
-    Write-Output 'Deployment behavior checks passed: dry run, permission preflight, scoped grants, token restoration, safe JSON parameters, cleanup and digest validation.'
+    Write-Output 'Deployment behavior checks passed: dry run, permission preflight, quota rejection/reuse, dedicated account grants/configuration, token restoration, safe JSON parameters, cleanup and digest validation.'
 } finally {
     foreach ($name in $names) { [Environment]::SetEnvironmentVariable($name, $original[$name], 'Process') }
     Remove-Variable -Name MaiDeploymentTestState -Scope Global
