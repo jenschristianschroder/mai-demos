@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="768" viewBox="0 0 1024 768">
+  <rect width="1024" height="768" fill="#dbe9ed"/>
+  <circle cx="822" cy="146" r="68" fill="#fff5ce"/>
+  <path d="M0 370 Q260 320 520 366 T1024 350 V480 H0Z" fill="#bed0ca"/>
+  <rect y="466" width="1024" height="302" fill="#8fafbc"/>
+  <g stroke="#725b49" stroke-width="4">
+    <path d="M45 450V218L125 153L205 218V450Z" fill="#c47b58"/>
+    <path d="M217 450V180L302 128L387 180V450Z" fill="#d4b366"/>
+    <path d="M399 450V232L479 168L559 232V450Z" fill="#9faf9c"/>
+    <path d="M571 450V195L653 135L735 195V450Z" fill="#c48179"/>
+    <path d="M747 450V236L827 173L907 236V450Z" fill="#d7ccac"/>
+  </g>
+  <g fill="#eaf2ef" stroke="#725b49" stroke-width="4">
+    <path d="M80 240h30v45H80zm60 0h30v45h-30zM80 320h30v45H80zm60 0h30v45h-30z"/>
+    <path d="M252 218h30v45h-30zm65 0h30v45h-30zM252 300h30v45h-30zm65 0h30v45h-30z"/>
+    <path d="M434 250h30v45h-30zm60 0h30v45h-30zM434 330h30v45h-30zm60 0h30v45h-30z"/>
+    <path d="M606 225h30v45h-30zm65 0h30v45h-30zM606 305h30v45h-30zm65 0h30v45h-30z"/>
+    <path d="M782 255h30v45h-30zm60 0h30v45h-30zM782 330h30v45h-30zm60 0h30v45h-30z"/>
+  </g>
+  <path d="M0 451H1024V480H0Z" fill="#b9ac92"/>
+  <g fill="none" stroke="#cedfe0" stroke-width="6" opacity=".8"><path d="M70 535h150m80 90h220m100-80h170M40 698h240m350-32h300M330 570h180"/></g>
+  <path d="M570 573H880L844 626H620Z" fill="#f3eee1" stroke="#63737a" stroke-width="4"/>
+  <path d="M722 564V369L830 554H730Z" fill="#f7f3e7" stroke="#63737a" stroke-width="4"/>
+  <text x="40" y="730" font-family="Segoe UI, sans-serif" font-size="16" fill="#304b57">Original sample illustration / fictional Copenhagen-inspired harbour</text>
+</svg>

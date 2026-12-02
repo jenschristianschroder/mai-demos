@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="768" viewBox="0 0 1024 768">
+  <defs><linearGradient id="wall" x2="0" y2="1"><stop stop-color="#f0ece5"/><stop offset="1" stop-color="#d9d3c7"/></linearGradient><linearGradient id="bottle"><stop stop-color="#718475"/><stop offset=".5" stop-color="#a1b29d"/><stop offset="1" stop-color="#667b6c"/></linearGradient></defs>
+  <rect width="1024" height="768" fill="url(#wall)"/>
+  <path d="M0 526H1024V768H0Z" fill="#ba9e7a"/>
+  <path d="M0 550L1024 620M0 650L1024 710" fill="none" stroke="#ad8c62" stroke-width="3"/>
+  <ellipse cx="534" cy="612" rx="162" ry="33" fill="#82745f" opacity=".25"/>
+  <path d="M415 260Q415 225 450 212V176H574V212Q609 225 609 260V565Q609 604 570 604H454Q415 604 415 565Z" fill="url(#bottle)"/>
+  <rect x="449" y="135" width="127" height="54" rx="10" fill="#333d35"/>
+  <path d="M476 133V117Q510 83 549 117V133" fill="none" stroke="#333d35" stroke-width="12"/>
+  <path d="M445 270V548" stroke="#c4cfbd" stroke-width="8" opacity=".45"/>
+  <path d="M805 540V225" fill="none" stroke="#7d7357" stroke-width="10"/>
+  <g fill="#899274"><ellipse cx="765" cy="296" rx="23" ry="60" transform="rotate(-38 765 296)"/><ellipse cx="846" cy="343" rx="23" ry="60" transform="rotate(38 846 343)"/><ellipse cx="767" cy="406" rx="23" ry="60" transform="rotate(-38 767 406)"/></g>
+  <path d="M753 478H858L840 597H775Z" fill="#c4b79e"/>
+  <text x="40" y="730" font-family="Segoe UI, sans-serif" font-size="16" fill="#4a4136">Original sample illustration / fictional reusable bottle, no brand</text>
+</svg>
