@@ -5,10 +5,10 @@ import { api } from '../lib/api';
 import { decodeClip, prepareAudio, wordErrorRate } from '../lib/audio';
 import { useRequest } from '../lib/hooks';
 import { AudioPlayer } from '../components/AudioPlayer';
-import { EmptyResult, ErrorNotice, Metrics, RequestState, RunButton } from '../components/DemoUi';
+import { BehindResult, EmptyResult, ErrorNotice, Metrics, RequestState, RunButton } from '../components/DemoUi';
 import { englishSample } from './VoiceDirector';
 
-type Comparison = { clean: TranscriptionResult; noisy: TranscriptionResult | null; reference: string; snr: number | null; audio: { clean: Blob; noisy: Blob | null } };
+type Comparison = { clean: TranscriptionResult; noisy: TranscriptionResult | null; reference: string; snr: number | null; audio: { clean: Blob; noisy: Blob | null }; options: TranscriptionOptions; source: string };
 
 function Transcript({ result, reference }: { result: TranscriptionResult; reference: string }) {
   const score = wordErrorRate(reference, result.text);
@@ -106,7 +106,7 @@ export function TranscriptionLab({ enabled, voiceEnabled }: { enabled: boolean; 
         const audio = prepareAudio(samples, selectedSnr);
         const clean = await api.transcribe(audio.clean, options.data, signal);
         const noisy = audio.noisy ? await api.transcribe(audio.noisy, options.data, signal) : null;
-        return { clean, noisy, audio, reference, snr: selectedSnr };
+        return { clean, noisy, audio, reference, snr: selectedSnr, options: options.data, source: filename };
       });
     }}>
       <div className="section-heading"><span className="step-number">1</span><h2>Choose what MAI hears</h2></div>
@@ -136,6 +136,19 @@ export function TranscriptionLab({ enabled, voiceEnabled }: { enabled: boolean; 
       <ErrorNotice message={localError} />
       <RunButton busy={request.busy || sample.busy} disabled={!enabled || !clip || recording || starting}>Transcribe & compare</RunButton>
     </form>
+    <BehindResult
+      modelWork="MAI-Transcribe-2 recognizes speech, optionally returning speaker segments. It does not expose a reasoning narrative or call external tools."
+      grounding={request.data ? [
+        `Audio source: ${request.data.source}. Style: ${request.data.options.style}; speaker separation ${request.data.options.diarize ? 'on' : 'off'}.`,
+        `Vocabulary hints: ${request.data.options.keywords.join(', ') || 'none'}. Hints guide recognition, not factual grounding.`,
+        'The optional reference transcript is used only for local scoring. It is not sent to the model. No external knowledge base.',
+      ] : ['Your selected audio and optional vocabulary hints.', 'The reference transcript is for local scoring only, not model input or external knowledge.']}
+      application={request.data ? [
+        'Browser audio tools decode the clip and prepare WAV audio.',
+        request.data.noisy ? `Seeded white-noise mixing at ${request.data.snr} dB SNR, followed by two real transcription calls.` : 'One real transcription call without added noise.',
+        request.data.reference.trim() ? 'Local edit-distance scoring compares each transcript with the supplied reference; word error rate is not model confidence.' : 'No reference supplied: word error rate is not calculated.',
+      ] : ['Browser audio tools decode the clip, prepare WAV and optionally mix reproducible white noise.', 'Runs one transcription, or two for an original/noisy comparison.', 'Local word-error-rate scoring uses your optional reference; it is not model confidence.']}
+    />
     <RequestState busy={request.busy} error={request.error} onCancel={request.reset} />
     <RequestState busy={sample.busy} error={sample.error} onCancel={sample.reset} />
     {request.data ? <section className="panel"><div className="section-heading"><span className="step-number">2</span><h2>Hear it. Read it. Compare it.</h2></div><div className="transcript-grid"><div><h3>Original speech</h3><AudioPlayer audio={request.data.audio.clean} label="Speech without added noise" /><Transcript result={request.data.clean} reference={request.data.reference} /></div>{request.data.noisy && request.data.audio.noisy && <div><h3>Added noise / {request.data.snr} dB SNR</h3><AudioPlayer audio={request.data.audio.noisy} label="Speech with added noise" /><Transcript result={request.data.noisy} reference={request.data.reference} /></div>}</div><p className="hint">An empty transcript is an observed result, not a successful recognition. This short demonstration is not a benchmark.</p></section> : !request.busy && <EmptyResult icon={<Mic size={38} strokeWidth={1.2} />} title="What can AI hear?">Try a Danish or English sentence. Then give the model a little background noise to work through.</EmptyResult>}

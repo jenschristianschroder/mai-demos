@@ -4,7 +4,7 @@ import { voiceRequestSchema, voices, type VoiceRequest } from '../../shared/cont
 import { api } from '../lib/api';
 import { useRequest } from '../lib/hooks';
 import { AudioPlayer } from '../components/AudioPlayer';
-import { EmptyResult, Metrics, RequestState, RunButton } from '../components/DemoUi';
+import { BehindResult, EmptyResult, Metrics, RequestState, RunButton } from '../components/DemoUi';
 
 export const englishSample = 'Welcome to the Innovation Hub Copenhagen. A small idea can become something extraordinary. Let us explore what we can create together.';
 const samples: Record<string, string> = {
@@ -40,6 +40,11 @@ export function VoiceDirector({ enabled, model }: { enabled: boolean; model: str
       <p className="hint">Licensed preset voices only. No voice cloning. Switching languages loads a translated sample; custom text is not automatically translated.</p>
       <RunButton busy={request.busy} disabled={!enabled || !text.trim()}>Create a take</RunButton>
     </form>
+    <BehindResult
+      modelWork="MAI-Voice synthesizes your script using the selected preset voice and delivery. It is not a conversational agent: no model-selected tools, factual research or reasoning trace."
+      grounding={request.data ? [`Script used: ${request.data.text}`, `Voice: ${request.data.voice} / delivery: ${request.data.style}`, 'Your script is the content source, not a fact-checked knowledge base.'] : ['Your script, preset voice, language and delivery style.', 'No external sources or retrieval.']}
+      application={['The server escapes script text and builds SSML with the selected voice and style.', 'One live Speech synthesis request returns MP3 audio.', 'Playback and kept-take comparisons happen in the browser, not through model tool calls.']}
+    />
     <RequestState busy={request.busy} error={request.error} onCancel={request.reset} />
     {request.data && <section className="panel">
       <div className="section-heading"><span className="step-number">2</span><h2>Hear the delivery</h2></div>

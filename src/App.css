@@ -125,6 +125,28 @@ figcaption { font-size: 11px; color: var(--muted); margin-top: 10px; }
 .action-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
 .metrics { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; border-top: 1px solid var(--line); margin-top: 24px; padding-top: 16px; font-size: 10px; color: var(--muted); }
 .metrics > span { display: flex; align-items: center; gap: 5px; overflow-wrap: anywhere; }
+.transparency { background: var(--soft); }
+.transparency .section-heading { flex-wrap: wrap; gap: 12px 20px; }
+.transparency h3 { font-size: 13px; margin-bottom: 10px; }
+.transparency h4 { font-size: 13px; font-weight: 600; margin: 6px 0; overflow-wrap: anywhere; }
+.transparency p, .transparency li { font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }
+.transparency ul { padding-left: 18px; margin: 0; }
+.evidence-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
+.evidence-grid p, .evidence-grid ul { color: var(--muted); }
+.decision-heading { margin-top: 24px; }
+.activity-list { list-style: none; padding: 0; margin: 16px 0; }
+.activity-list li { display: flex; gap: 12px; padding: 16px 0; border-top: 1px solid var(--line); }
+.activity-list li > svg { margin-top: 3px; }
+.activity-list .eyebrow { font-size: 9px; }
+.activity-list p { color: var(--muted); }
+.activity-content { min-width: 0; flex: 1; }
+.activity-time { margin-left: auto; font: 11px/2 Consolas, monospace; color: var(--muted); white-space: nowrap; }
+.activity-rejected { color: var(--error); }
+.source-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.source-record { padding: 16px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+.source-record .eyebrow { font-size: 9px; }
+.source-record p { color: var(--muted); }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 .result-label { font-size: 12px; color: var(--muted); margin: 12px 0; }
 audio { width: 100%; margin: 12px 0 20px; height: 44px; }
 .takes-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px; margin-top: 20px; }
@@ -207,6 +229,7 @@ summary { min-height: 44px; padding: 12px 0; font-size: 12px; cursor: pointer; c
   .pill { margin-left: 60px; margin-top: -6px; }
   .panel { padding: 20px; }
   .field-grid, .transcript-grid, .itinerary-grid, .code-comparison { grid-template-columns: 1fr; gap: 12px; }
+  .evidence-grid, .source-grid { grid-template-columns: 1fr; gap: 16px; }
   .image-comparison { gap: 10px; }
   .section-heading h2 { font-size: 17px; }
   .inline-meta { align-items: flex-start; }

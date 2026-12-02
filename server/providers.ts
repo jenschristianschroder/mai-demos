@@ -3,7 +3,7 @@ import { z } from 'zod';
 import {
   generatedCodeSchema, generatedPlanSchema, stations, voices,
   type CodeRequest, type ImageRequest, type ImageResult, type PlanRequest,
-  type TranscriptionOptions, type TranscriptionResult, type VoiceRequest,
+  type PlanProgress, type PlanResult, type PlanStep, type TranscriptionOptions, type TranscriptionResult, type VoiceRequest,
 } from '../shared/contracts.ts';
 import { challenges } from '../shared/contracts.ts';
 import type { Config } from './config.ts';
@@ -12,9 +12,17 @@ import { AppError } from './errors.ts';
 import { validatePlan } from './planning.ts';
 
 const imageResponseSchema = z.object({ data: z.array(z.object({ b64_json: z.string().min(1) })).min(1) });
-const chatResponseSchema = z.object({ choices: z.array(z.object({
+const toolResponseSchema = z.object({ choices: z.array(z.object({
   finish_reason: z.string(),
-  message: z.object({ content: z.string().nullable() }),
+  message: z.object({
+    role: z.literal('assistant').default('assistant'),
+    content: z.string().nullable().optional(),
+    tool_calls: z.array(z.object({
+      id: z.string().min(1),
+      type: z.literal('function'),
+      function: z.object({ name: z.string(), arguments: z.string().max(16_000) }),
+    })).optional(),
+  }),
 })).min(1) });
 const responsesSchema = z.object({
   status: z.string(),
@@ -182,21 +190,92 @@ export function createProviders(config: Config, fetcher: typeof fetch = fetch) {
       };
     },
 
-    async plan(input: PlanRequest, signal: AbortSignal) {
+    async plan(input: PlanRequest, signal: AbortSignal, onProgress?: (event: PlanProgress) => void): Promise<PlanResult> {
       requireDemo(config, 'planner');
       const start = Date.now();
-      const response = await json(`${root}/mai/v1/chat/completions`, {
-        model: config.MAI_THINKING_DEPLOYMENT,
-        max_completion_tokens: 8192,
-        messages: [
-          { role: 'system', content: 'Plan a fictional Innovation Hub visit. Return ONLY JSON: {"summary":"short visitor-facing summary","stops":[{"stationId":"station id","startMinute":0,"reason":"short reason"}]}. Use only the supplied station IDs. No duplicate stops. Match interests where possible. Respect time budget, capacity, step-free access and closed stations. Every stop uses its exact catalog duration. Allow at least 2 minutes between stops. Do not output internal reasoning. Return at least one valid stop.' },
-          { role: 'user', content: JSON.stringify({ request: input, stations }) },
-        ],
-      }, chatResponseSchema, signal);
-      const choice = response.choices[0]!;
-      if (choice.finish_reason !== 'stop' || !choice.message.content) throw new AppError(502, 'INCOMPLETE_PLAN', 'The model could not finish the schedule. Please try again.');
-      const plan = parseStructured(choice.message.content, generatedPlanSchema);
-      return { ...plan, checks: validatePlan(plan, input), model: config.MAI_THINKING_DEPLOYMENT!, latencyMs: Date.now() - start };
+      const trace: PlanStep[] = [];
+      const update = (step: PlanStep) => {
+        signal.throwIfAborted();
+        trace[step.id] = step;
+        onProgress?.({ type: 'step', step });
+        return step;
+      };
+      const begin = (kind: PlanStep['kind'], title: string, detail: string, input?: object) => update({
+        id: trace.length, kind, status: 'running', title, detail, elapsedMs: Date.now() - start,
+        ...(input ? { input: JSON.stringify(input, null, 2) } : {}),
+      });
+      const finish = (step: PlanStep, detail: string, status: PlanStep['status'] = 'complete', output?: object) => update({
+        ...step, detail, status, elapsedMs: Date.now() - start,
+        ...(output ? { output: JSON.stringify(output, null, 2) } : {}),
+      });
+      finish(begin('input', 'Visit constraints received', 'Reading this request.'),
+        `${input.minutes} minutes, ${input.groupSize} visitors; ${input.accessible ? 'step-free access required' : 'no step-free requirement'}; interests: ${input.interests.join(', ')}.${input.closedStation ? ` Unavailable: ${input.closedStation}.` : ''}`);
+      const messages: object[] = [
+        { role: 'system', content: 'Plan a fictional Innovation Hub visit using function calls only, not text responses. First call get_station_catalog. Then call validate_visit_plan with your complete proposed itinerary in its function arguments. Match interests where possible. Respect the time budget, exact station durations, capacity, accessibility and closed stations. Allow at least two minutes between stops. If validation rejects a draft, correct it and call validate_visit_plan again. Provide a concise visitor-facing decision summary and a brief justification per stop in the tool arguments; do not provide hidden chain-of-thought or internal deliberation. Never invent stations, knowledge sources or tool results.' },
+        { role: 'user', content: JSON.stringify({ request: input }) },
+      ];
+      const callTool = async (name: string, description: string, parameters: object) => {
+        const step = begin('model', name === 'get_station_catalog' ? 'Model requests grounding' : 'Model proposes a schedule',
+          'Waiting for MAI-Thinking-1. Private reasoning is not displayed.');
+        const response = await json(`${root}/mai/v1/chat/completions`, {
+          model: config.MAI_THINKING_DEPLOYMENT,
+          max_completion_tokens: 8192,
+          messages,
+          tools: [{ type: 'function', function: { name, description, parameters } }],
+          tool_choice: 'required',
+          parallel_tool_calls: false,
+        }, toolResponseSchema, signal);
+        const choice = response.choices[0]!;
+        if (choice.finish_reason === 'length') throw new AppError(502, 'INCOMPLETE_PLAN', 'The model could not finish the schedule. Please try again.');
+        const calls = choice.message.tool_calls;
+        if (!['stop', 'tool_calls'].includes(choice.finish_reason) || calls?.length !== 1 || calls[0]!.function.name !== name) {
+          throw new AppError(502, 'INVALID_TOOL_CALL', 'The model did not return the required planning tool call. Please try again.');
+        }
+        finish(step, `Received a model function call: ${name}.`);
+        messages.push(choice.message);
+        return calls[0]!;
+      };
+      const catalogCall = await callTool('get_station_catalog', 'Retrieve the fictional local station catalog, including source IDs, durations, visitor capacities, accessibility and topics.', {
+        type: 'object', properties: {}, additionalProperties: false,
+      });
+      parseStructured(catalogCall.function.arguments, z.object({}).strict());
+      const lookup = begin('tool', 'get_station_catalog', 'Reading the application station catalog.', {});
+      const catalog = { source: 'Fictional local station catalog', stations };
+      messages.push({ role: 'tool', tool_call_id: catalogCall.id, content: JSON.stringify(catalog) });
+      finish(lookup, `Returned ${stations.length} fictional stations with durations, capacities, accessibility and topics. No web search or live booking data.`, 'complete', catalog);
+      onProgress?.({ type: 'grounding', stations: [...stations] });
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const call = await callTool('validate_visit_plan', 'Check the proposed plan against the actual visit constraints and retrieved station catalog. Include a short public decision summary and brief reasons for each stop, not internal reasoning.', z.toJSONSchema(generatedPlanSchema));
+        let validation = begin('tool', 'validate_visit_plan', 'Checking the function arguments and proposed itinerary.');
+        let plan: z.infer<typeof generatedPlanSchema>;
+        let checks: string[];
+        try {
+          let value: unknown;
+          try { value = JSON.parse(call.function.arguments); }
+          catch { throw new AppError(502, 'INVALID_MODEL_OUTPUT', 'Function arguments must be a JSON object with summary and stops.'); }
+          const parsed = generatedPlanSchema.safeParse(value);
+          if (!parsed.success) {
+            const issues = parsed.error.issues.slice(0, 8).map((issue) => `${issue.path.join('.') || 'plan'}: ${issue.message.slice(0, 160)}`).join('; ');
+            throw new AppError(502, 'INVALID_MODEL_OUTPUT', `Correct the proposed itinerary format: ${issues}`);
+          }
+          plan = parsed.data;
+          validation = update({ ...validation, detail: `Checking ${plan.stops.length} proposed stops against timing, transfer, capacity, accessibility and closure constraints.`, input: JSON.stringify(plan, null, 2) });
+          checks = validatePlan(plan, input);
+        }
+        catch (error) {
+          if (!(error instanceof AppError) || !['INVALID_PLAN', 'INVALID_MODEL_OUTPUT'].includes(error.code)) throw error;
+          const output = { valid: false, error: error.message, constraints: input };
+          finish(validation, `Draft rejected. ${error.message}`, 'rejected', output);
+          messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(output) });
+          continue;
+        }
+        finish(validation, `Passed: ${checks.join('; ')}.`, 'complete', { valid: true, checks });
+        return {
+          ...plan, checks, trace, grounding: [...stations],
+          model: config.MAI_THINKING_DEPLOYMENT!, latencyMs: Date.now() - start,
+        };
+      }
+      throw new AppError(502, 'INVALID_PLAN', 'The model could not produce a valid schedule after three checked drafts. Adjust the visit constraints and try again.');
     },
 
     async generateCode(input: CodeRequest, signal: AbortSignal) {

@@ -9,7 +9,7 @@ Touch-first MAI demonstrations for the Innovation Hub Copenhagen. A React/TypeSc
 | `/demo/creative` | Generation, reference-image editing, before/after, iterative edits | MAI-Image-2.7 via `/mai/v1/images/generations` and `/mai/v1/images/edits` |
 | `/demo/voice` | English, Danish and German preset voices, expression controls, up to three comparison takes | MAI-Voice-2.1 / Flash via Speech SSML |
 | `/demo/transcribe` | Upload, consent-based recording, deterministic noise, original/noisy comparison, reference-based word error rate, speaker segments | MAI-Transcribe-2 via enhanced-mode Fast Transcription |
-| `/demo/planner` | Fictional Hub visit, time/capacity/accessibility constraints, disruption and replanning, independent schedule checks | MAI-Thinking-1 via `/mai/v1/chat/completions` |
+| `/demo/planner` | Fictional Hub visit, live function-call activity, visible station grounding, decision summaries, disruption and replanning, independent schedule checks | MAI-Thinking-1 via `/mai/v1/chat/completions` |
 | `/demo/code` | Three small repair challenges, before/after code and actual test outcomes | MAI Code via a configured Responses endpoint; Docker-only test execution |
 
 No simulated model answers or silent mock fallbacks. The UI starts without credentials and identifies missing configuration. Configuration readiness is **not** a live connectivity, quota or model-access check.
@@ -90,7 +90,9 @@ Use a reviewed image pinned by digest in `CODE_RUNNER_IMAGE` for an installation
 - Image inputs: PNG/JPEG, 5 MB maximum. Audio: locally decoded, at most 30 seconds; upload limit 15 MB.
 - Added noise is reproducible white noise, not a simulation of a specific room. Speech levels are matched and clipping avoided in the comparison.
 - Word error rate measures edits against the supplied reference, ignores case/punctuation and may exceed 100%. It is not confidence or a general benchmark.
-- The planner's station catalog and limits are fictional. Model explanations are not hidden reasoning. Invalid schedules are rejected rather than quietly corrected.
+- The planner's station catalog and limits are fictional. Model explanations are concise public decision summaries, not hidden chain-of-thought. The application requires an actual `get_station_catalog` model function call before a `validate_visit_plan` call. The latter runs deterministic application checks, not model self-certification. A failed check is visibly returned to the model for another draft (maximum three drafts); invalid schedules are never silently corrected or published.
+- Every live demo includes a **Behind the result** view explaining model work, inputs/grounding and application processing. Planner activity streams actual model-request and tool-execution events, source records and checks through `POST /api/plan/stream` (newline-delimited JSON); `POST /api/plan` retains its JSON result API and includes the same final trace and grounding. Cancellation, concurrency limits and the request deadline apply to both. The catalog is local: no web retrieval or live Hub booking integration is claimed.
+- Image and Speech demos explicitly identify their direct API calls, references/settings and local processing rather than inventing reasoning or tool traces. Transcription vocabulary hints are not retrieved knowledge; the reference transcript is for local scoring only and is never sent to the model. No private/encrypted reasoning is requested, logged or shown. Inputs, traces and results clear with the existing session reset and are not persisted by the application.
 - Twelve model requests per minute per IP, two concurrent requests per API process, bounded request sizes, output tokens and request deadlines. These are basic kiosk safeguards, not global spending controls or user authentication. Add ingress controls and Azure budgets/quotas before public deployment.
 - The live sample button synthesizes its own short original script. Harbour/product samples are original SVG illustrations rasterized locally, not stock photographs or model results.
 
@@ -103,7 +105,7 @@ npm test
 npm run build
 ```
 
-Tests cover MAI protocol payloads, structured-output errors, missing configuration, origin checks, independent itinerary validation, noise/SNR and WAV encoding, word error rate, failed code-test reporting, and cancellation/stale-response suppression.
+Tests cover MAI protocol payloads, real planner tool-call sequencing and grounding, bounded invalid-draft correction, stream framing/errors, structured-output errors, missing configuration, origin checks, independent itinerary validation, noise/SNR and WAV encoding, word error rate, failed code-test reporting, and cancellation/stale-response suppression.
 
 Real Docker execution tests are deliberately opt-in:
 

@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { DefaultAzureCredential } from '@azure/identity';
 import { configSchema } from './config.ts';
 import { buildSsml, createProviders, decodeImage, transcriptionDefinition } from './providers.ts';
-import { voiceRequestSchema } from '../shared/contracts.ts';
+import { planResultSchema, stations, voiceRequestSchema, type PlanProgress } from '../shared/contracts.ts';
 
 const config = configSchema.parse({
   FOUNDRY_ENDPOINT: 'https://example.services.ai.azure.com',
@@ -15,6 +15,18 @@ const config = configSchema.parse({
   SPEECH_ENDPOINT: 'https://example.cognitiveservices.azure.com',
   SPEECH_KEY: 'test-only-placeholder',
 });
+const visit = { minutes: 30, groupSize: 4, accessible: true, interests: ['Agents' as const] };
+const validPlan = { summary: 'Explore agents with time for transfers.', stops: [
+  { stationId: 'agents', startMinute: 0, reason: 'Matches your interest in agents and offers step-free access.' },
+  { stationId: 'showcase', startMinute: 17, reason: 'Adds another agent experience within the time budget.' },
+] };
+function toolReply(name: string, args: unknown, finishReason = 'tool_calls') {
+  return Response.json({ choices: [{
+    finish_reason: finishReason,
+    message: { role: 'assistant', content: null, reasoning: { encrypted_content: 'private-state-not-for-visitors' },
+      tool_calls: [{ id: `call_${name}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] },
+  }] });
+}
 
 describe('MAI protocol adapters', () => {
   it('uses the MAI generation endpoint and requested dimensions, not OpenAI image parameters', async () => {
@@ -108,6 +120,75 @@ describe('MAI protocol adapters', () => {
     }));
     await expect(createProviders(config, fetcher).plan({ minutes: 30, groupSize: 4, accessible: false, interests: ['Agents'] }, new AbortController().signal))
       .rejects.toMatchObject({ code: 'INCOMPLETE_PLAN' });
+  });
+
+  it('executes actual planner tools and exposes their grounding and checks, not private reasoning', async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(toolReply('get_station_catalog', {}, 'stop'))
+      .mockResolvedValueOnce(toolReply('validate_visit_plan', validPlan, 'stop'));
+    const progress: PlanProgress[] = [];
+    const result = await createProviders(config, fetcher).plan(visit, new AbortController().signal, (event) => progress.push(event));
+    expect(planResultSchema.parse(result)).toMatchObject({ ...validPlan, grounding: stations });
+    const [first, second] = fetcher.mock.calls.map((call) => JSON.parse(String(call[1]?.body)));
+    expect(first.tools[0].function.name).toBe('get_station_catalog');
+    expect(first.tool_choice).toBe('required');
+    expect(first.messages[1].content).not.toContain('"stations"');
+    expect(second.tools[0].function.name).toBe('validate_visit_plan');
+    expect(JSON.parse(second.messages[3].content)).toEqual({ source: 'Fictional local station catalog', stations });
+    expect(result.trace.filter((step) => step.kind === 'tool').map((step) => [step.title, step.status]))
+      .toEqual([['get_station_catalog', 'complete'], ['validate_visit_plan', 'complete']]);
+    expect(result.checks).toContain('Step-free stations only');
+    expect(JSON.parse(result.trace.find((step) => step.title === 'validate_visit_plan')!.input!)).toEqual(validPlan);
+    expect(progress).toContainEqual({ type: 'grounding', stations });
+    expect(progress.some((event) => event.type === 'step' && event.step.status === 'running')).toBe(true);
+    expect(JSON.stringify({ result, progress, first, second })).not.toContain('private-state-not-for-visitors');
+  });
+
+  it('returns a rejected draft to the model and only publishes the corrected, independently valid itinerary', async () => {
+    const rejected = { ...validPlan, stops: [{ stationId: 'robotics', startMinute: 0, reason: 'A draft that violates accessibility.' }] };
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(toolReply('get_station_catalog', {}))
+      .mockResolvedValueOnce(toolReply('validate_visit_plan', rejected))
+      .mockResolvedValueOnce(toolReply('validate_visit_plan', validPlan));
+    const result = await createProviders(config, fetcher).plan(visit, new AbortController().signal);
+    expect(result.stops).toEqual(validPlan.stops);
+    expect(result.trace.filter((step) => step.status === 'rejected')).toHaveLength(1);
+    const retry = JSON.parse(String(fetcher.mock.calls[2]![1]?.body));
+    expect(JSON.parse(retry.messages.at(-1).content)).toMatchObject({ valid: false, constraints: visit });
+  });
+
+  it('returns schema errors to the model without displaying unvalidated function arguments', async () => {
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(toolReply('get_station_catalog', {}))
+      .mockResolvedValueOnce(toolReply('validate_visit_plan', { unexpected: 'unvalidated-private-draft' }))
+      .mockResolvedValueOnce(toolReply('validate_visit_plan', validPlan));
+    const result = await createProviders(config, fetcher).plan(visit, new AbortController().signal);
+    expect(result.stops).toEqual(validPlan.stops);
+    const rejected = result.trace.find((step) => step.status === 'rejected')!;
+    expect(rejected.detail).toContain('itinerary format');
+    expect(rejected.input).toBeUndefined();
+    expect(JSON.stringify(result)).not.toContain('unvalidated-private-draft');
+  });
+
+  it('bounds invalid-draft correction and rejects unapproved tool calls without executing them', async () => {
+    const invalid = { ...validPlan, stops: [{ stationId: 'agents', startMinute: 29, reason: 'Too late.' }] };
+    const fetcher = vi.fn<typeof fetch>()
+      .mockResolvedValueOnce(toolReply('get_station_catalog', {}))
+      .mockImplementation(async () => toolReply('validate_visit_plan', invalid));
+    await expect(createProviders(config, fetcher).plan(visit, new AbortController().signal)).rejects.toMatchObject({ code: 'INVALID_PLAN' });
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    const forged = vi.fn<typeof fetch>().mockResolvedValue(toolReply('execute_shell', { command: 'not-allowed' }));
+    await expect(createProviders(config, forged).plan(visit, new AbortController().signal)).rejects.toMatchObject({ code: 'INVALID_TOOL_CALL' });
+    expect(forged).toHaveBeenCalledOnce();
+  });
+
+  it('does not make another model call after a streamed planning request is cancelled', async () => {
+    const controller = new AbortController();
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(toolReply('get_station_catalog', {}));
+    await expect(createProviders(config, fetcher).plan(visit, controller.signal, (event) => {
+      if (event.type === 'grounding') controller.abort();
+    })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetcher).toHaveBeenCalledOnce();
   });
 
   it('uses the configured Responses endpoint, disables storage and ignores non-message output', async () => {

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { ZodError } from 'zod';
 import {
   challenges, codeRequestSchema, imageRequestSchema, planRequestSchema,
-  transcriptionOptionsSchema, voiceRequestSchema,
+  transcriptionOptionsSchema, voiceRequestSchema, type PlanStreamEvent,
 } from '../shared/contracts.ts';
 import { getCapabilities, requireDemo, type Config } from './config.ts';
 import { createProviders, type Providers } from './providers.ts';
@@ -93,6 +93,28 @@ export function createApp(config: Config, providers: Providers = createProviders
   }));
   app.post('/api/plan', modelHandler(async (req, res, signal) => {
     res.json(await providers.plan(planRequestSchema.parse(req.body), signal));
+  }));
+  app.post('/api/plan/stream', modelHandler(async (req, res, signal) => {
+    const input = planRequestSchema.parse(req.body);
+    requireDemo(config, 'planner');
+    res.set({ 'Content-Type': 'application/x-ndjson', 'Cache-Control': 'no-store, no-transform', 'X-Accel-Buffering': 'no' });
+    res.flushHeaders();
+    const send = (event: PlanStreamEvent) => {
+      if (!res.destroyed && !res.writableEnded) res.write(`${JSON.stringify(event)}\n`);
+    };
+    try {
+      const result = await providers.plan(input, signal, send);
+      signal.throwIfAborted();
+      send({ type: 'result', result });
+    } catch (reason) {
+      const error: unknown = signal.aborted ? signal.reason : reason;
+      console.error(JSON.stringify({ event: 'plan-stream-error', error: error instanceof Error ? error.name : 'Unknown', code: error instanceof AppError ? error.code : undefined }));
+      send({
+        type: 'error',
+        code: error instanceof AppError ? error.code : 'INTERNAL_ERROR',
+        error: error instanceof AppError ? error.message : 'The planning request failed. Please try again or ask the kiosk operator to check the server logs.',
+      });
+    } finally { res.end(); }
   }));
   app.post('/api/code/fix', modelHandler(async (req, res, signal) => {
     const input = codeRequestSchema.parse(req.body);

@@ -3,7 +3,7 @@ import { ImagePlus, Upload, ArrowRight, Download, WandSparkles } from 'lucide-re
 import type { ImageResult, ImageRequest } from '../../shared/contracts';
 import { api } from '../lib/api';
 import { useRequest } from '../lib/hooks';
-import { EmptyResult, ErrorNotice, Metrics, RequestState, RunButton } from '../components/DemoUi';
+import { BehindResult, EmptyResult, ErrorNotice, Metrics, RequestState, RunButton } from '../components/DemoUi';
 
 const concepts = [
   'A Scandinavian waterfront at golden hour, colourful townhouses, bicycles and calm reflections. Editorial architectural photography, no people, no text.',
@@ -11,6 +11,7 @@ const concepts = [
   'A welcoming innovation space in Copenhagen with interactive exhibits, natural light and sustainable materials. Architectural visualization, no people.',
 ];
 const edits = ['Change the scene to a snowy winter morning. Preserve the composition.', 'Use a warm evening setting. Preserve the main subject and layout.', 'Make the main product matte blue. Keep everything else unchanged.'];
+type ImageRun = ImageResult & { input: { prompt: string; format: string; reference: string | null } };
 
 async function fileBase64(file: File) {
   if (!['image/png', 'image/jpeg'].includes(file.type) || file.size > 5 * 1024 * 1024) throw new Error('Choose a PNG or JPEG up to 5 MB.');
@@ -40,7 +41,7 @@ export function CreativeStudio({ enabled }: { enabled: boolean }) {
   const [format, setFormat] = useState<ImageRequest['format']>('square');
   const [localError, setLocalError] = useState<string | null>(null);
   const loadSequence = useRef(0);
-  const request = useRequest<ImageResult>();
+  const request = useRequest<ImageRun>();
   const referenceUrl = reference ? `data:${reference.startsWith('/9j/') ? 'image/jpeg' : 'image/png'};base64,${reference}` : null;
   const resultUrl = request.data ? `data:image/png;base64,${request.data.imageBase64}` : null;
 
@@ -63,7 +64,10 @@ export function CreativeStudio({ enabled }: { enabled: boolean }) {
   return <div className="experience">
     <form className="panel" onSubmit={(event) => {
       event.preventDefault();
-      void request.run((signal) => api.image({ prompt, format, ...(reference ? { imageBase64: reference } : {}) }, signal));
+      const input = { prompt, format, reference: reference ? referenceLabel : null };
+      void request.run(async (signal) => ({
+        ...await api.image({ prompt, format, ...(reference ? { imageBase64: reference } : {}) }, signal), input,
+      }));
     }}>
       <div className="section-heading"><span className="step-number">1</span><h2>{reference ? 'Direct the next edit' : 'Start with an idea'}</h2></div>
       <div className="chip-row">{(reference ? edits : concepts).map((text, index) => <button type="button" className={`chip ${prompt === text ? 'selected' : ''}`} key={text} disabled={request.busy} onClick={() => setPrompt(text)}>{reference ? ['Winter', 'Evening', 'Change colour'][index] : ['Copenhagen', 'Product design', 'Innovation space'][index]}</button>)}</div>
@@ -82,6 +86,15 @@ export function CreativeStudio({ enabled }: { enabled: boolean }) {
       <ErrorNotice message={localError} />
       <RunButton busy={request.busy} disabled={!enabled || prompt.trim().length < 5}>{reference ? 'Make the edit' : 'Generate an image'}</RunButton>
     </form>
+    <BehindResult
+      modelWork="MAI-Image-2.7 generates an image from your direction, or edits the supplied image. The image API does not expose a reasoning narrative or model-selected tool calls."
+      grounding={request.data ? [
+        `Direction used: ${request.data.input.prompt}`,
+        request.data.input.reference ? `Visual reference used: ${request.data.input.reference}` : `No visual reference. Requested format: ${request.data.input.format}.`,
+        'No web search or external knowledge base; an input image is a visual reference, not factual verification.',
+      ] : ['Your prompt and, for editing, the selected image.', 'No web search or external knowledge base.']}
+      application={['Samples are rasterized in your browser; uploaded inputs are checked for PNG/JPEG format and size.', 'One live image generation or editing request per run.', 'The returned image is displayed without automatic visual or factual verification.']}
+    />
     <RequestState busy={request.busy} onCancel={request.reset} error={request.error} />
     {resultUrl && request.data ? <section className="panel">
       <div className="section-heading"><span className="step-number">2</span><h2>{reference ? 'See what changed' : 'Your idea, visualized'}</h2></div>

@@ -62,6 +62,25 @@ export const stations = [
   { id: 'showcase', name: 'AI Showcase', duration: 8, capacity: 20, accessible: true, topic: 'Agents' },
 ] as const;
 export const stationIdSchema = z.enum(['creative', 'voice', 'agents', 'data', 'robotics', 'showcase']);
+export const stationSchema = z.object({
+  id: stationIdSchema,
+  name: z.string(),
+  duration: z.number().int().positive(),
+  capacity: z.number().int().positive(),
+  accessible: z.boolean(),
+  topic: z.enum(topics),
+});
+export const planStepSchema = z.object({
+  id: z.number().int().nonnegative(),
+  kind: z.enum(['input', 'model', 'tool']),
+  status: z.enum(['running', 'complete', 'rejected']),
+  title: z.string().max(120),
+  detail: z.string().max(2000),
+  input: z.string().max(20_000).optional(),
+  output: z.string().max(20_000).optional(),
+  elapsedMs: z.number().nonnegative(),
+});
+export type PlanStep = z.infer<typeof planStepSchema>;
 export const planRequestSchema = z.object({
   minutes: z.number().int().min(20).max(120),
   groupSize: z.number().int().min(1).max(16),
@@ -84,8 +103,21 @@ export const planResultSchema = generatedPlanSchema.extend({
   latencyMs: z.number(),
   model: z.string(),
   checks: z.array(z.string()),
+  trace: z.array(planStepSchema).max(32),
+  grounding: z.array(stationSchema).max(6),
 });
 export type PlanResult = z.infer<typeof planResultSchema>;
+export const planProgressSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('step'), step: planStepSchema }),
+  z.object({ type: z.literal('grounding'), stations: z.array(stationSchema).max(6) }),
+]);
+export type PlanProgress = z.infer<typeof planProgressSchema>;
+export const planStreamEventSchema = z.union([
+  planProgressSchema,
+  z.object({ type: z.literal('result'), result: planResultSchema }),
+  z.object({ type: z.literal('error'), error: z.string(), code: z.string() }),
+]);
+export type PlanStreamEvent = z.infer<typeof planStreamEventSchema>;
 
 export const challenges = [
   {
