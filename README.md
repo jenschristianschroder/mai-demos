@@ -123,3 +123,115 @@ docker run --rm -p 3001:3001 --env-file .env mai-demos
 ```
 
 Health routes: `/health/startup`, `/health/live`, `/health/ready`. They report process readiness, not model availability. The container runs as a non-root user and does not contain `.env`.
+
+## Azure hosting and GitHub deployment
+
+This follows the other Hub demos: **Bicep, ACR Basic, Azure Container Apps, Log Analytics, user-assigned managed identity and GitHub OIDC**, defaulting to **North Europe**. There is intentionally one public Container App, rather than a separate SPA/API pair: this application already serves both from Express on port 3001, keeping the browser and API on the same origin.
+
+The app runs with 0.25 vCPU / 0.5 GiB and 1-2 replicas, HTTPS-only ingress and all three health probes. The minimum of one replica matches the kiosk demos' warm-start behavior. **ACR Basic, warm Container Apps capacity and Log Analytics are billable; model requests are billed on the existing AI resources.** Check the target subscription's pricing and quotas before provisioning. No Foundry resources, Speech resources, models, model deployments, database or code worker are created.
+
+### Deployment boundaries
+
+- `infra/main.bicep`: one-time platform bootstrap: registry, environment/logs, runtime identity, separate deployment identity, main-branch GitHub federation, and scoped roles.
+- `infra/app.bicep`: normal application deployment, using an image that already exists in ACR and selecting it by immutable digest.
+- `infra/model-access.bicep`: optional runtime access grants on existing AI accounts, including accounts in another resource group/subscription.
+- The runtime identity has `AcrPull` and only the explicitly granted account access. The deployment identity has Contributor on the **new app resource group** and AcrPush on its registry. It is not Owner, cannot assign roles and gets no role on the model accounts.
+- Platform/IAM changes are a separate operator action, not silently performed on every push. Deployments use incremental mode and do not delete resources omitted from a template.
+- No placeholder images, ignored provisioning failures, registry admin passwords, service-principal client secrets, API keys or subscription-wide role grants.
+- OIDC trusts only `repo:<owner>/<repo>:ref:refs/heads/main`. Protect `main` and restrict repository administration before enabling deployment. The workflow also rejects non-main dispatches.
+- **Fix the Bug remains disabled in ACA**, even if its model is configured. This platform cannot run the local Docker worker. A separately reviewed remote execution service is required to enable all five experiences in a public deployment.
+
+### 1. Validate locally, without provisioning
+
+Requires PowerShell 7 and Azure CLI with Bicep. No Azure sign-in is needed to compile templates.
+
+```powershell
+.\scripts\Test-Deployment.ps1
+```
+
+This parses the PowerShell scripts, compiles all Bicep templates and the parameter file, and runs isolated mocked checks for bootstrap permissions, account/token restoration, model-access scope, safe parameter serialization and cleanup. It removes its temporary output and does not create resources. CI also runs this check.
+
+### 2. Confirm the subscription, region and permissions
+
+Use the **actual kiosk subscription**, not whichever subscription Azure CLI currently selects:
+
+```powershell
+az account list --query "[].{Name:name,Id:id,Tenant:tenantId}" --output table
+```
+
+The following examples use placeholders that must be replaced. The bootstrap operator needs resource creation permissions plus permission to assign roles in the new resource group (for example Owner, or Contributor plus Role Based Access Control Administrator). Optional AI account grants additionally require role-assignment permission on those existing accounts. Cross-tenant identities are not configured by these templates.
+
+Preview the complete bootstrap action first:
+
+```powershell
+.\scripts\Initialize-Azure.ps1 `
+  -SubscriptionId "<kiosk-subscription-id>" `
+  -ResourceGroup "rg-mai-demos" `
+  -Location "northeurope" `
+  -WhatIf
+```
+
+`-WhatIf` makes no Azure or GitHub calls. The real invocation prompts for confirmation before creating billable resources or roles. There is no automatic provisioning just because these files exist.
+
+### 3. Bootstrap the platform and configure GitHub
+
+Sign in to the intended Azure tenant first. Ensure the subscription has the Microsoft.App, Microsoft.ContainerRegistry, Microsoft.OperationalInsights and Microsoft.ManagedIdentity providers registered and sufficient Container Apps consumption quota in the selected region.
+
+```powershell
+az login --tenant "<kiosk-tenant-id>"
+
+.\scripts\Initialize-Azure.ps1 `
+  -SubscriptionId "<kiosk-subscription-id>" `
+  -ResourceGroup "rg-mai-demos" `
+  -Location "northeurope" `
+  -FoundryResourceId "/subscriptions/<ai-subscription-id>/resourceGroups/<ai-rg>/providers/Microsoft.CognitiveServices/accounts/<foundry-account>" `
+  -SpeechResourceId "/subscriptions/<ai-subscription-id>/resourceGroups/<ai-rg>/providers/Microsoft.CognitiveServices/accounts/<speech-account>" `
+  -ConfigureGitHub `
+  -GitHubUser "jenschristianschroder"
+```
+
+Both AI resource IDs are optional; omit them to provision hosting first. They only grant the runtime identity access and do not create or redeploy models. Granting access does not configure endpoints or deployment names. The same account can be used for both services if it supports the required APIs. The identities must belong to the same Entra tenant; grants can target another subscription in that tenant.
+
+`-ConfigureGitHub` uses `gh` to set the same four Actions **secret names** used in the other repos: `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP`. These contain identifiers, not a client password. It also sets `AZURE_LOCATION`, `AZURE_CONTAINER_REGISTRY`, `AZURE_APP_NAME` and **`AZURE_DEPLOY_ENABLED=false`** as repository variables. The deployment identity's client ID is different from the runtime identity's client ID, which Bicep injects into the app.
+
+`-GitHubUser` uses that already-signed-in CLI account only for this process and restores the original environment token afterward; it does not change the global active account. The selected account's repository write access is checked before any Azure changes. Omit `-ConfigureGitHub` to leave all repository settings unchanged and copy the displayed identifiers manually.
+
+The script is repeatable with the same names. Re-running it with `-ConfigureGitHub` deliberately disables automatic deployment before updating settings; review and enable it again afterward. It never switches the global Azure subscription. Existing application revisions are not modified by bootstrap.
+
+### 4. Set model configuration and explicitly enable deployment
+
+Set these **repository variables** in GitHub Settings > Secrets and variables > Actions > Variables:
+
+| Variable | Value |
+|---|---|
+| `FOUNDRY_ENDPOINT` | Existing resource root from its consume instructions |
+| `MAI_IMAGE_DEPLOYMENT` | Actual MAI-Image-2.7 deployment name |
+| `MAI_THINKING_DEPLOYMENT` | Actual MAI-Thinking-1 deployment name |
+| `SPEECH_ENDPOINT` | Speech custom-subdomain root |
+| `MAI_VOICE_MODEL` | Optional; defaults to `MAI-Voice-2.1` |
+| `KIOSK_ORIGIN` | Exact HTTPS launcher origin, without a trailing slash |
+| `IDLE_TIMEOUT_SECONDS` | Optional; defaults to `120` |
+| `MAI_CODE_RESPONSES_URL`, `MAI_CODE_DEPLOYMENT` | Optional future worker configuration; coding remains disabled on ACA |
+
+Empty model settings are allowed: the deployed app will explicitly show that those demos need configuration. To enable deployment after reviewing the platform, permissions, quotas, branch protections and settings:
+
+```powershell
+# Use the CLI account with write access to this repository.
+gh variable set AZURE_DEPLOY_ENABLED --repo jenschristianschroder/mai-demos --body true
+gh workflow run deploy.yml --repo jenschristianschroder/mai-demos --ref main
+```
+
+Allow time for a new identity's federated credential and role assignments to propagate. Authentication or image-pull failures are surfaced, not ignored; inspect the failed run and retry after correcting access or waiting for propagation.
+
+### Workflows and operational checks
+
+- Pull requests run **CI**. Pushes to `main` run the deploy workflow's reusable CI job even when cloud deployment is disabled.
+- CI runs lint/tests/build, Bicep and PowerShell validation, **both real Docker isolation tests** on the dedicated GitHub-hosted runner, a production Docker build, and HTTP/container smoke tests.
+- Only after CI passes and `AZURE_DEPLOY_ENABLED` is exactly `true` does the deployment job authenticate with OIDC, push a commit-tagged image, and deploy its digest. Deployments are serialized.
+- The deployment job compiles application configuration through the same Zod schema as the server before making application changes. It sends parameters via a temporary JSON file rather than interpolating model values into a shell command; the file is removed afterward.
+- The final check verifies HTTPS health, direct-link hosting and capability output, then publishes the URL and image digest in the Actions summary. It **does not claim to verify live model access**.
+- After deployment, run each configured experience from the kiosk origin to verify model access, regional availability and microphone delegation. Model readiness is deliberately distinct from process readiness.
+- Preserve `KIOSK_ORIGIN` and delegate `microphone` on the launcher iframe. No launcher registration or other demo repositories are changed by these workflows.
+- To roll back, revert the application commit on `main` and let CI redeploy it, or use a previously verified image digest with the app deployment script. Review changes in ARM deployment operations; no automatic deletion/cleanup of Azure infrastructure is performed.
+
+At initial implementation, no Azure resources or deployment credentials were created: the actual kiosk subscription and AI account details still need confirmation. Do not copy the developer machine's unrelated default subscription into production secrets.

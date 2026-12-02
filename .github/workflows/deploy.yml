@@ -1,0 +1,126 @@
+name: Deploy to Azure Container Apps
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mai-demos-production
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    needs: validate
+    if: github.ref == 'refs/heads/main' && vars.AZURE_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+      AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+      AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      AZURE_RESOURCE_GROUP: ${{ secrets.AZURE_RESOURCE_GROUP }}
+      AZURE_LOCATION: ${{ vars.AZURE_LOCATION }}
+      ACR_NAME: ${{ vars.AZURE_CONTAINER_REGISTRY }}
+      APP_NAME: ${{ vars.AZURE_APP_NAME || 'mai-demos' }}
+      FOUNDRY_ENDPOINT: ${{ vars.FOUNDRY_ENDPOINT }}
+      MAI_IMAGE_DEPLOYMENT: ${{ vars.MAI_IMAGE_DEPLOYMENT }}
+      MAI_THINKING_DEPLOYMENT: ${{ vars.MAI_THINKING_DEPLOYMENT }}
+      MAI_CODE_RESPONSES_URL: ${{ vars.MAI_CODE_RESPONSES_URL }}
+      MAI_CODE_DEPLOYMENT: ${{ vars.MAI_CODE_DEPLOYMENT }}
+      SPEECH_ENDPOINT: ${{ vars.SPEECH_ENDPOINT }}
+      MAI_VOICE_MODEL: ${{ vars.MAI_VOICE_MODEL || 'MAI-Voice-2.1' }}
+      KIOSK_ORIGIN: ${{ vars.KIOSK_ORIGIN }}
+      IDLE_TIMEOUT_SECONDS: ${{ vars.IDLE_TIMEOUT_SECONDS || '120' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install runtime dependencies for configuration validation
+        run: npm ci --omit=dev
+
+      - name: Check deployment settings
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in AZURE_CLIENT_ID AZURE_TENANT_ID AZURE_SUBSCRIPTION_ID AZURE_RESOURCE_GROUP AZURE_LOCATION ACR_NAME; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Missing deployment setting: $name. Run the bootstrap setup first."
+              exit 1
+            fi
+          done
+
+      - name: Azure Login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Resolve the exact bootstrapped registry
+        id: registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          server="$(az acr show --name "$ACR_NAME" --resource-group "$AZURE_RESOURCE_GROUP" --query loginServer --output tsv)"
+          test -n "$server"
+          echo "server=$server" >> "$GITHUB_OUTPUT"
+          az acr login --name "$ACR_NAME"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push the verified application
+        uses: docker/build-push-action@v6
+        id: image
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.registry.outputs.server }}/${{ env.APP_NAME }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: mode=min
+
+      - name: Deploy by immutable image digest
+        id: app
+        shell: pwsh
+        env:
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}
+        run: ./scripts/Deploy-App.ps1
+
+      - name: Verify the deployed application
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent --max-time 10 "$APP_URL/health/ready"; then break; fi
+            sleep 5
+          done
+          curl --fail --silent --max-time 10 "$APP_URL/health/ready"
+          curl --fail --silent --max-time 10 "$APP_URL/demo/creative" >/dev/null
+          curl --fail --silent --max-time 10 "$APP_URL/api/capabilities" \
+            | jq --exit-status 'has("demos") and .demos.code.configured == false'
+          {
+            echo "## Deployment"
+            echo "Application: $APP_URL"
+            echo "Image digest: $IMAGE_DIGEST"
+            echo "Health and configuration responses verified; live model access is not tested."
+          } >> "$GITHUB_STEP_SUMMARY"
+        env:
+          APP_URL: ${{ steps.app.outputs.appUrl }}
+          IMAGE_DIGEST: ${{ steps.image.outputs.digest }}

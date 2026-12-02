@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  pull_request:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint, test, and build
+        run: |
+          npm run lint
+          npm test
+          npm run build
+
+      - name: Validate Bicep
+        shell: pwsh
+        run: ./scripts/Test-Deployment.ps1
+
+      - name: Pull isolated test worker
+        run: docker pull node:24-alpine
+
+      - name: Test real isolated execution
+        run: npm test -- server/codeRunner.integration.test.ts
+        env:
+          RUN_DOCKER_TESTS: 'true'
+
+      - name: Build production container
+        run: docker build --tag mai-demos:ci .
+
+      - name: Smoke-test production container
+        shell: bash
+        run: |
+          set -euo pipefail
+          trap 'docker rm --force mai-demos-ci >/dev/null' EXIT
+          docker run --detach --name mai-demos-ci --publish 127.0.0.1:3001:3001 mai-demos:ci
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent http://127.0.0.1:3001/health/ready; then break; fi
+            sleep 2
+          done
+          curl --fail --silent http://127.0.0.1:3001/health/ready
+          curl --fail --silent http://127.0.0.1:3001/demo/creative >/dev/null
+          curl --fail --silent http://127.0.0.1:3001/api/capabilities \
+            | jq --exit-status '.demos | all(.configured == false)'
